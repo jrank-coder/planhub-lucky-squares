@@ -492,7 +492,7 @@
           <button class="abtn d" onclick="clearBoard()">🗑️ Clear Board Only</button>
         </div>
         <p style="font-size:11px;color:var(--gray2);margin-top:8px;margin-bottom:0">
-          <strong>Initialize Board</strong> — shuffles new squares, saves tier config, clears the sync counter. Use this at contest start.<br>
+          <strong>Initialize Board</strong> — shuffles new squares and saves tier config. Clears the sync counter only if it's from a previous day, so it's safe mid-day (no re-credited picks).<br>
           <strong>Clear Board Only</strong> — removes squares from the board; does not reset the sync counter or player stats.
         </p>
       </div>
@@ -1037,16 +1037,36 @@ function initBoard() {
   }
 
   const upd = {
-    'planhub_lucky_squares/pickSyncHWM': null,
     'planhub_lucky_squares/settings/tierConfig': tierConfig,
     'planhub_lucky_squares/settings/totalSpiff': totalSpiff
   };
   prizes.forEach((prize, i) => {
     upd[`planhub_lucky_squares/board/${i}`] = { prize, claimed_by: null, claimed_name: null, claimed_at: null };
   });
-  db.ref().update(upd)
-    .then(() => { toast('✅ Board initialized! Switching to Play tab…'); setTimeout(() => switchTab('play'), 800); })
+  hwmResetIfStale(upd)
+    .then(cleared => db.ref().update(upd).then(() => cleared))
+    .then(cleared => {
+      toast(cleared ? '✅ Board initialized! Switching to Play tab…'
+                    : '✅ New board shuffled — today\'s pick credits kept. Switching to Play tab…');
+      setTimeout(() => switchTab('play'), 800);
+    })
     .catch(e => toast('Firebase write failed: ' + e.message));
+}
+
+// Today's date in ET as YYYY-MM-DD (matches the sync's pickSyncHWMDate format).
+function etToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+}
+
+// Clears the sync counter ONLY when it belongs to a previous day. Clearing it mid-day makes
+// the next sync re-credit every close since morning (2026-07-31 and 2026-11-30 incidents).
+// Adds the clear to `upd` when stale; resolves true if it did.
+function hwmResetIfStale(upd) {
+  return db.ref('planhub_lucky_squares/pickSyncHWMDate').once('value').then(s => {
+    if (s.val() === etToday()) return false;
+    upd['planhub_lucky_squares/pickSyncHWM'] = null;
+    return true;
+  });
 }
 
 function clearBoard() {
@@ -1081,13 +1101,15 @@ function startNewDay() {
   const newLabel = (m && m[1] === mo && parseInt(m[3]) === yr)
     ? `${mo} ${m[2]}-${dd}, ${yr}`
     : (existing ? `${existing} & ${mo} ${dd}` : `${mo} ${dd}, ${yr}`);
-  db.ref().update({
-    'planhub_lucky_squares/pickSyncHWM': null,
-    'planhub_lucky_squares/settings/contestLabel': newLabel
-  }).then(() => {
-    document.getElementById('adm-label').value = newLabel;
-    admMsg(`New day started. Label → "${newLabel}"`);
-  });
+  const upd = { 'planhub_lucky_squares/settings/contestLabel': newLabel };
+  hwmResetIfStale(upd)
+    .then(cleared => db.ref().update(upd).then(() => cleared))
+    .then(cleared => {
+      document.getElementById('adm-label').value = newLabel;
+      admMsg(cleared ? `New day started. Label → "${newLabel}"`
+                     : `Label → "${newLabel}". Sync counter already belongs to today — left as-is (no re-credit).`);
+    })
+    .catch(e => toast('Firebase write failed: ' + e.message));
 }
 
 function resetGame() {
